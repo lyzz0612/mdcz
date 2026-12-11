@@ -64,7 +64,5 @@ packages/
 ## 发版
 
 1. 在 `feat/<版本>` 分支开发，完成后向 `main` 提 PR，CI 通过后合并。
-2. 合并后 `release.yml` 会按 Conventional Commits 递增版本号、推送 tag、构建全部平台并创建 **草稿** Release。
-3. 补充 Release 说明后手动发布。
-
-如果构建在 tag 推送之后失败，请在原来那次 run 上点「Re-run failed jobs」。手动触发 `workflow_dispatch` 会因最新 commit 已是 `chore(release)` 而跳过全部任务。
+2. 合并后 `docker.yml` 用 `main` 的提交构建并推送 `ghcr.io/lyzz0612/mdcz:latest` 与 `sha-<短哈希>`。
+3. 需要固定版本号时，在 `main` 上打 `vX.Y.Z` tag，`docker.yml` 会推送 `X.Y.Z` 与 `latest`。
