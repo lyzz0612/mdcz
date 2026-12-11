@@ -45,6 +45,6 @@ export const toolCatalog: Record<ToolId, ToolText> = {
     description: "Scan fields that need translation and write back titles, plots and other text in bulk.",
     detailTitle: "Batch NFO translation",
     detailDescription:
-      "Scan NFO files in the library, translate titles and plots with the current LLM settings and write them back.",
+      "Scan NFO files in the library, translate titles and plots one field at a time with the current translation engine and write them back.",
   },
 };

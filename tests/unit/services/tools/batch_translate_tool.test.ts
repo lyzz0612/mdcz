@@ -2,9 +2,8 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { MediaRoot } from "@mdcz/media-store";
-import type { LlmApiClient } from "@mdcz/runtime/llm";
 import { parseNfoSnapshot } from "@mdcz/runtime/maintenance";
-import { NfoGenerator } from "@mdcz/runtime/scrape";
+import { NfoGenerator, type TranslateService } from "@mdcz/runtime/scrape";
 import {
   applyBatchNfoTranslations,
   type BatchNfoTranslatorApplyOptions,
@@ -83,7 +82,7 @@ const createService = (
   options: {
     scan?: (dirPath: string, sceneImagesFolder: string) => Promise<LocalScanEntry[]>;
     scanVideo?: (root: MediaRoot, videoPath: string, sceneImagesFolder: string) => Promise<LocalScanEntry>;
-    generateText?: LlmApiClient["generateText"];
+    translateText?: Pick<TranslateService, "translateText">["translateText"];
     rootPath?: string;
     publication?: Omit<NonNullable<BatchNfoTranslatorDependencies["publication"]>, "roots">;
   } = {},
@@ -92,9 +91,9 @@ const createService = (
     scan: vi.fn(options.scan ?? (async () => [])),
     scanVideo: vi.fn(options.scanVideo ?? (async () => createEntry())),
   };
-  const llmApiClient = {
-    generateText: options.generateText ?? vi.fn(),
-  } as unknown as LlmApiClient;
+  const translateService = {
+    translateText: options.translateText ?? vi.fn(),
+  } as unknown as Pick<TranslateService, "translateText">;
   const roots = [{ id: "library", hostPath: options.rootPath ?? "/library" }];
   const service = {
     scan: (directory: string, mode: BatchTranslateMode, config: Configuration) =>
@@ -105,7 +104,7 @@ const createService = (
         config,
         {
           localScanService,
-          llmApiClient,
+          translateService,
           nfoGenerator: new NfoGenerator(),
           publication: { roots, ...options.publication },
         },
@@ -116,7 +115,7 @@ const createService = (
   return {
     service,
     localScanService,
-    llmApiClient,
+    translateService,
   };
 };
 
@@ -225,10 +224,10 @@ describe("batch NFO translation tool", () => {
       getEntryById: async () => ({ assets: [] }),
       writeEntry,
     };
-    const generateText = vi.fn();
+    const translateText = vi.fn();
     const { service } = createService({
       scanVideo: async () => entry,
-      generateText,
+      translateText,
       rootPath: root,
       publication: { outputs: library, library },
     });
@@ -248,7 +247,7 @@ describe("batch NFO translation tool", () => {
       { mode: "restore" },
     );
 
-    expect(generateText).not.toHaveBeenCalled();
+    expect(translateText).not.toHaveBeenCalled();
     expect(result).toMatchObject({ success: true, translatedFields: ["title", "plot"] });
     const [readCopy, otherCopy] = await Promise.all(nfoPaths.map((nfoPath) => readFile(nfoPath, "utf8")));
     for (const xml of [readCopy, otherCopy]) {
@@ -269,7 +268,7 @@ describe("batch NFO translation tool", () => {
     );
   });
 
-  it("translates each unique text once and writes the NFOs the scan found", async () => {
+  it("translates one field at a time and keeps a failed field from sinking the rest", async () => {
     const root = await mkdtemp(join(tmpdir(), "mdcz-batch-translation-"));
     tempDirs.push(root);
     const config = createConfig({
@@ -278,7 +277,10 @@ describe("batch NFO translation tool", () => {
         nfoIgnoreFields: ["director"],
       },
     });
-    const generateText = vi.fn().mockResolvedValue('{"translations":["相同标题","剧情一"]}');
+    const translateText = vi.fn(async (text: string) => {
+      if (text === "Plot 1") throw new Error("engine exploded");
+      return `译 ${text}`;
+    });
     const entries = [
       createEntry({
         fileInfo: { filePath: join(root, "AAA-001.mp4"), fileName: "AAA-001.mp4", number: "AAA-001" },
@@ -315,7 +317,7 @@ describe("batch NFO translation tool", () => {
         if (!matched) throw new Error(`Unexpected scan path: ${videoPath}`);
         return matched;
       },
-      generateText,
+      translateText,
       rootPath: root,
     });
 
@@ -335,15 +337,23 @@ describe("batch NFO translation tool", () => {
     );
 
     expect(localScanService.scanVideo).toHaveBeenCalledTimes(2);
-    expect(generateText).toHaveBeenCalledTimes(1);
-    expect(generateText).toHaveBeenCalledWith(
-      expect.objectContaining({ prompt: expect.stringContaining('["Same English Title","Plot 1"]') }),
-    );
-    expect(results.every(({ success }) => success)).toBe(true);
+    // One request per field; a failed field is retried before it is reported.
+    expect(translateText.mock.calls.filter(([text]) => text === "Plot 1")).toHaveLength(2);
+    expect(translateText).toHaveBeenCalledTimes(4);
+    expect(results).toMatchObject([
+      {
+        number: "AAA-001",
+        success: false,
+        translatedFields: ["title"],
+        error: "Plot translation failed: engine exploded",
+      },
+      { number: "BBB-002", success: true, translatedFields: ["title"] },
+    ]);
     const [first, second] = await Promise.all(nfoPaths.map((nfoPath) => readFile(nfoPath, "utf8")));
-    expect(first).toContain("<title>相同标题</title>");
-    expect(first).toContain("<plot>剧情一</plot>");
+    expect(first).toContain("<title>译 Same English Title</title>");
+    // The failed plot keeps what the NFO held; only the translated field is rewritten.
+    expect(first).toContain("<plot>Plot 1</plot>");
     expect(first).not.toContain("<director>");
-    expect(second).toContain("<title>相同标题</title>");
+    expect(second).toContain("<title>译 Same English Title</title>");
   });
 });

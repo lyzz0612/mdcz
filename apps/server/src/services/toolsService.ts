@@ -1,7 +1,6 @@
 import { registeredMediaLocations } from "@mdcz/runtime";
 import type { CrawlerProvider } from "@mdcz/runtime/crawler";
 import { resolveDesktopInputRootPath } from "@mdcz/runtime/library";
-import { LlmApiClient } from "@mdcz/runtime/llm";
 import { LocalScanService } from "@mdcz/runtime/maintenance";
 import {
   checkEmbyConnection,
@@ -48,7 +47,6 @@ export class ToolsService {
     const state = await this.persistence.getState();
     return registeredMediaLocations(state.repositories.library, (id) => state.repositories.mediaRoots.get(id), paths);
   });
-  private readonly llmApiClient: LlmApiClient;
   private readonly nfoGenerator = new NfoGenerator();
   private readonly downloadManager: DownloadManager;
 
@@ -62,7 +60,6 @@ export class ToolsService {
     this.networkClient = deps.networkClient;
     this.crawlerProvider = deps.crawlerProvider;
     this.translate = new TranslateService(deps.networkClient);
-    this.llmApiClient = new LlmApiClient(deps.networkClient);
     this.downloadManager = new DownloadManager(deps.networkClient, {
       imageHostCooldownStore: deps.imageHostCooldownStore,
     });
@@ -136,7 +133,7 @@ export class ToolsService {
             items,
             config,
             {
-              llmApiClient: this.llmApiClient,
+              translateService: this.translate,
               localScanService: this.localScanService,
               nfoGenerator: this.nfoGenerator,
               publication: {
@@ -145,7 +142,7 @@ export class ToolsService {
                 roots: await this.mediaRoots.listRoots(),
               },
             },
-            { mode: input.mode, maxBatchItems: input.batchSize },
+            { mode: input.mode },
           );
           return { toolId: input.toolId, ok: results.every((item) => item.success), data: { results } };
         }

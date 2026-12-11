@@ -359,7 +359,7 @@ export const settingsFields: Messages["settingsFields"] = {
     },
     "translate.enableTranslation": {
       label: "启用内容翻译",
-      description: "DeepL、百度等传统机器翻译质量有限，推荐使用 LLM；也可以保持关闭，之后用其他工具翻译 NFO。",
+      description: "DeepL、百度等传统机器翻译质量有限，推荐使用 LLM；关闭后仍可用「批量翻译 NFO」工具手动翻译。",
     },
     "translate.fields": {
       label: "翻译字段",

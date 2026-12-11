@@ -10,18 +10,16 @@ import type {
   BatchTranslateScanItem,
 } from "@mdcz/shared/toolTypes";
 import type { LocalScanEntry } from "@mdcz/shared/types";
-import { z } from "zod";
 import { type MovieLibrary, resolveRegisteredNfoPaths, writePublishedMovie } from "../library/registeredMedia";
-import { type LlmApiClient, toLlmTextRequest } from "../llm";
 import { acquireOutputDirectories } from "../publication/outputMutex";
 import { toRootFileRef } from "../publication/outputRefs";
 import type { PublicationOutputPort } from "../publication/types";
 import { WriteOutput } from "../publication/WriteOutput";
 import {
   ensureTargetChinese,
-  getTargetLanguageLabel,
   type LanguageTarget,
   normalizeNewlines,
+  type TranslateService,
   toTarget,
 } from "../scrape";
 import { DirectoryInventory } from "../scrape/DirectoryInventory";
@@ -35,7 +33,7 @@ type BatchTranslateLocalScanService = {
 };
 
 type BatchTranslationAction =
-  | { field: BatchTranslateField; kind: "translate"; text: string; key: string }
+  | { field: BatchTranslateField; kind: "translate"; text: string }
   | { field: BatchTranslateField; kind: "convert"; value: string }
   | { field: BatchTranslateField; kind: "restore" };
 
@@ -45,15 +43,7 @@ type BatchTranslationPlanItem = {
   plotAction?: BatchTranslationAction;
 };
 
-type PendingTranslation = {
-  key: string;
-  text: string;
-};
-
-type PendingTranslationResult = {
-  translatedByKey: Map<string, string>;
-  failedReasonByKey: Map<string, string>;
-};
+type FieldTranslation = { value: string } | { error: string };
 
 export interface BatchNfoTranslatorDependencies {
   publication?: {
@@ -62,18 +52,16 @@ export interface BatchNfoTranslatorDependencies {
     library?: MovieLibrary;
   };
   localScanService?: BatchTranslateLocalScanService;
-  llmApiClient?: Pick<LlmApiClient, "generateText">;
+  translateService?: Pick<TranslateService, "translateText">;
   nfoGenerator?: NfoGenerator;
   logger?: RuntimeLogger;
 }
 
-const MAX_BATCH_ITEMS = 20;
-const MAX_BATCH_CHARS = 12_000;
-
 export interface BatchNfoTranslatorApplyOptions {
   mode: BatchTranslateMode;
-  maxBatchItems?: number;
 }
+
+const FIELD_TRANSLATION_ATTEMPTS = 2;
 
 const noopLogger: RuntimeLogger = {
   debug: () => undefined,
@@ -83,40 +71,6 @@ const noopLogger: RuntimeLogger = {
 };
 
 const normalizeText = (value: string | undefined): string => normalizeNewlines(value ?? "").trim();
-
-const batchTranslationSchema = z.strictObject({ translations: z.array(z.string().trim().min(1)) });
-
-const normalizeMaxBatchItems = (value: unknown): number => {
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed)) return MAX_BATCH_ITEMS;
-  return Math.min(MAX_BATCH_ITEMS, Math.max(1, Math.trunc(parsed)));
-};
-
-const buildBatchChunks = (items: PendingTranslation[], maxBatchItems = MAX_BATCH_ITEMS): PendingTranslation[][] => {
-  const chunks: PendingTranslation[][] = [];
-  let currentChunk: PendingTranslation[] = [];
-  let currentChars = 0;
-  const normalizedMaxBatchItems = normalizeMaxBatchItems(maxBatchItems);
-
-  for (const item of items) {
-    const itemChars = item.text.length;
-    const shouldFlush =
-      currentChunk.length > 0 &&
-      (currentChunk.length >= normalizedMaxBatchItems || currentChars + itemChars > MAX_BATCH_CHARS);
-
-    if (shouldFlush) {
-      chunks.push(currentChunk);
-      currentChunk = [];
-      currentChars = 0;
-    }
-
-    currentChunk.push(item);
-    currentChars += itemChars;
-  }
-
-  if (currentChunk.length > 0) chunks.push(currentChunk);
-  return chunks;
-};
 
 const buildFieldAction = (
   field: BatchTranslateField,
@@ -137,12 +91,7 @@ const buildFieldAction = (
     return value === current ? undefined : { field, kind: "convert", value };
   }
 
-  return {
-    field,
-    kind: "translate",
-    text: source || current,
-    key: `${target}:${source || current}`,
-  };
+  return { field, kind: "translate", text: source || current };
 };
 
 const toScanItem = (
@@ -169,84 +118,31 @@ const toScanItem = (
   };
 };
 
-const buildBatchPrompt = (texts: string[], target: LanguageTarget): string => {
-  const targetLabel = getTargetLanguageLabel(target);
-
-  return [
-    `将输入 JSON 数组中的每一项翻译为${targetLabel}。`,
-    "规则：",
-    `1. 只返回 JSON 对象 {"translations":["译文"]}，translations 数组长度必须为 ${texts.length}。`,
-    "2. 返回数组的顺序必须与输入数组完全一致。",
-    "3. 每个元素只包含最终翻译文本，不要输出解释、代码块、Markdown、编号或额外字段。",
-    "4. 自动识别原文语言；如果原文已经是目标中文，直接返回合适的中文结果。",
-    "输入 JSON：",
-    JSON.stringify(texts),
-  ].join("\n");
-};
-
 const assertLlmConfiguration = (config: Configuration): void => {
+  if (config.translate.engine !== "openai") return;
   const missing = missingLlmSetting(config.llm);
   if (missing === "missing_model") throw new Error("Configure LLM model name first");
   if (missing === "missing_credentials") throw new Error("Configure LLM API key first");
 };
 
-const translateChunk = async (
-  llmApiClient: Pick<LlmApiClient, "generateText">,
-  texts: string[],
+/** A translated field is one engine request, so a bad answer costs a retry instead of the whole run. */
+const translateField = async (
+  translateService: Pick<TranslateService, "translateText">,
+  text: string,
   target: LanguageTarget,
   config: Configuration,
-): Promise<string[]> => {
-  const content = await llmApiClient.generateText(
-    toLlmTextRequest(config.llm, buildBatchPrompt(texts, target), {
-      name: "batch_translation",
-      schema: z.toJSONSchema(batchTranslationSchema),
-    }),
-  );
-
-  if (!content) throw new Error("LLM returned an empty response");
-  const { translations } = batchTranslationSchema.parse(JSON.parse(content));
-  if (translations.length !== texts.length)
-    throw new Error("LLM returned a batch translation count that does not match input");
-  return translations;
-};
-
-const translatePendingTexts = async (
-  llmApiClient: Pick<LlmApiClient, "generateText"> | undefined,
-  items: PendingTranslation[],
-  target: LanguageTarget,
-  config: Configuration,
-  logger: RuntimeLogger,
-  options: Pick<BatchNfoTranslatorApplyOptions, "maxBatchItems">,
-): Promise<PendingTranslationResult> => {
-  if (!llmApiClient) throw new Error("Batch NFO translation apply requires an llmApiClient dependency");
-  assertLlmConfiguration(config);
-  const translatedByKey = new Map<string, string>();
-  const failedReasonByKey = new Map<string, string>();
-  const maxBatchItems = normalizeMaxBatchItems(options.maxBatchItems);
-
-  for (const chunk of buildBatchChunks(items, maxBatchItems)) {
+): Promise<FieldTranslation> => {
+  let reason = "engine returned no translation";
+  for (let attempt = 0; attempt < FIELD_TRANSLATION_ATTEMPTS; attempt += 1) {
     try {
-      const translated = await translateChunk(
-        llmApiClient,
-        chunk.map((item) => item.text),
-        target,
-        config,
-      );
-      chunk.forEach((item, index) => {
-        const value = translated[index]?.trim();
-        if (value) translatedByKey.set(item.key, ensureTargetChinese(value, target));
-        else failedReasonByKey.set(item.key, "LLM returned an empty translation result");
-      });
+      const translated = normalizeText(await translateService.translateText(text, target, config));
+      if (translated && translated !== text) return { value: translated };
+      reason = "engine returned the source text";
     } catch (error) {
-      const message = toErrorMessage(error);
-      logger.warn(`Batch translation chunk failed: ${message}`);
-      for (const item of chunk) {
-        failedReasonByKey.set(item.key, message);
-      }
+      reason = toErrorMessage(error);
     }
   }
-
-  return { failedReasonByKey, translatedByKey };
+  return { error: reason };
 };
 
 export const scanBatchNfoTranslations = async (
@@ -279,13 +175,15 @@ export const applyBatchNfoTranslations = async (
   }
   const publication = dependencies.publication;
   if (!publication) throw new Error("Batch NFO translation requires registered roots");
+  const translateService = dependencies.translateService;
+  if (!translateService) throw new Error("Batch NFO translation apply requires a translateService dependency");
 
+  assertLlmConfiguration(config);
   const logger = dependencies.logger ?? noopLogger;
   const nfoGenerator = dependencies.nfoGenerator ?? new NfoGenerator();
   const target = toTarget(config.translate.targetLanguage);
   const plans: BatchTranslationPlanItem[] = [];
   const nfoPaths = new Set<string>();
-  const pendingByKey = new Map<string, PendingTranslation>();
 
   for (const item of items) {
     const root = createMediaRoot({
@@ -302,33 +200,17 @@ export const applyBatchNfoTranslations = async (
     if (nfoPaths.has(nfoKey)) continue;
     nfoPaths.add(nfoKey);
 
-    const titleAction = item.pendingFields.includes("title")
-      ? buildFieldAction("title", entry.crawlerData.title, entry.crawlerData.title_zh, target, options.mode)
-      : undefined;
-    const plotAction = item.pendingFields.includes("plot")
-      ? buildFieldAction("plot", entry.crawlerData.plot, entry.crawlerData.plot_zh, target, options.mode)
-      : undefined;
-
-    for (const action of [titleAction, plotAction]) {
-      if (action?.kind === "translate" && !pendingByKey.has(action.key)) {
-        pendingByKey.set(action.key, { key: action.key, text: action.text });
-      }
-    }
-
-    plans.push({ entry, titleAction, plotAction });
+    plans.push({
+      entry,
+      titleAction: item.pendingFields.includes("title")
+        ? buildFieldAction("title", entry.crawlerData.title, entry.crawlerData.title_zh, target, options.mode)
+        : undefined,
+      plotAction: item.pendingFields.includes("plot")
+        ? buildFieldAction("plot", entry.crawlerData.plot, entry.crawlerData.plot_zh, target, options.mode)
+        : undefined,
+    });
   }
 
-  const { failedReasonByKey, translatedByKey } =
-    pendingByKey.size === 0
-      ? { failedReasonByKey: new Map<string, string>(), translatedByKey: new Map<string, string>() }
-      : await translatePendingTexts(
-          dependencies.llmApiClient,
-          [...pendingByKey.values()],
-          target,
-          config,
-          logger,
-          options,
-        );
   const results: BatchTranslateApplyResultItem[] = [];
 
   for (const plan of plans) {
@@ -364,14 +246,16 @@ export const applyBatchNfoTranslations = async (
         continue;
       }
 
-      const translated = translatedByKey.get(action.key);
-      if (translated) {
-        nextCrawlerData[translatedKey] = translated;
+      const outcome = await translateField(translateService, action.text, target, config);
+      if ("value" in outcome) {
+        nextCrawlerData[translatedKey] = ensureTargetChinese(outcome.value, target);
         translatedFields.push(action.field);
-      } else {
-        const reason = failedReasonByKey.get(action.key);
-        errors.push(`${action.field === "title" ? "Title" : "Plot"} translation failed${reason ? `: ${reason}` : ""}`);
+        continue;
       }
+
+      const fieldLabel = action.field === "title" ? "Title" : "Plot";
+      logger.warn(`Batch translation ${action.field} failed for ${baseResult.number}: ${outcome.error}`);
+      errors.push(`${fieldLabel} translation failed: ${outcome.error}`);
     }
 
     if (translatedFields.length === 0) {
@@ -435,7 +319,7 @@ export const applyBatchNfoTranslations = async (
         ...baseResult,
         success: errors.length === 0,
         translatedFields,
-        error: errors.length > 0 ? errors.join("；") : undefined,
+        error: errors.length > 0 ? errors.join("; ") : undefined,
       });
     } catch (error) {
       results.push({

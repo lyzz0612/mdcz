@@ -438,7 +438,7 @@ const fields: Record<FieldKey, FieldText> = {
   "translate.enableTranslation": {
     label: "Translate content",
     description:
-      "Classic machine translation (DeepL, Baidu) is limited in quality, so an LLM is recommended; you can also leave this off and translate NFOs with another tool later.",
+      "Classic machine translation (DeepL, Baidu) is limited in quality, so an LLM is recommended; with this off you can still translate NFOs manually with the Batch NFO translation tool.",
   },
   "translate.fields": {
     label: "Fields to translate",

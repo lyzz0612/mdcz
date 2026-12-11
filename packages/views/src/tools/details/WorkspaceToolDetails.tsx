@@ -28,9 +28,6 @@ const TOOL_SUBSECTION_CLASS = "space-y-4 rounded-quiet-lg bg-surface-low/90 p-4 
 const TOOL_TABLE_SHELL_CLASS =
   "overflow-hidden rounded-quiet-lg bg-surface-floating/96 border border-black/5 dark:border-white/5";
 
-const DEFAULT_BATCH_TRANSLATE_SIZE = 20;
-const MIN_BATCH_TRANSLATE_SIZE = 1;
-const MAX_BATCH_TRANSLATE_SIZE = 20;
 const STORAGE_KEY_BATCH_TRANSLATE_DIR = "mdcz:tool:batch-translate-dir";
 
 const readStoredBatchTranslateDirectory = (): string => {
@@ -52,13 +49,6 @@ const persistBatchTranslateDirectory = (directory: string): void => {
 };
 
 type BatchTranslateItemApplyStatus = "idle" | "processing" | "success" | "partial" | "failed";
-
-const normalizeBatchTranslateSize = (value: unknown): number => {
-  if (typeof value === "string" && value.trim() === "") return DEFAULT_BATCH_TRANSLATE_SIZE;
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed)) return DEFAULT_BATCH_TRANSLATE_SIZE;
-  return Math.min(MAX_BATCH_TRANSLATE_SIZE, Math.max(MIN_BATCH_TRANSLATE_SIZE, Math.trunc(parsed)));
-};
 
 const toBatchTranslateItemApplyStatus = (result: BatchTranslateApplyResultItem): BatchTranslateItemApplyStatus => {
   if (result.success) return "success";
@@ -84,11 +74,7 @@ const buildFailedBatchTranslateResult = (
 });
 
 export interface BatchNfoTranslatorWorkspaceDetailProps {
-  onApply: (
-    items: BatchTranslateScanItem[],
-    batchSize: number,
-    mode: BatchTranslateMode,
-  ) => Promise<BatchTranslateApplyResultItem[]>;
+  onApply: (items: BatchTranslateScanItem[], mode: BatchTranslateMode) => Promise<BatchTranslateApplyResultItem[]>;
   onBrowseDirectory?: () => Promise<string | null | undefined>;
   onScan: (directory: string, mode: BatchTranslateMode) => Promise<BatchTranslateScanItem[]>;
   /** The form Brief opened the tool with; each new key fills it in once. */
@@ -121,7 +107,6 @@ export function BatchNfoTranslatorWorkspaceDetail({
   const [items, setItems] = useState<BatchTranslateScanItem[]>([]);
   const [scanning, setScanning] = useState(false);
   const [scanError, setScanError] = useState<string | null>(null);
-  const [batchSizeInput, setBatchSizeInput] = useState(String(DEFAULT_BATCH_TRANSLATE_SIZE));
   const [mode, setMode] = useState<BatchTranslateMode>("untranslated");
   // Apply must translate with the mode that produced the listed items.
   const [scannedMode, setScannedMode] = useState<BatchTranslateMode>("untranslated");
@@ -149,7 +134,6 @@ export function BatchNfoTranslatorWorkspaceDetail({
   const selectedItems = useMemo(() => items.filter((item) => selectedPaths.has(item.filePath)), [items, selectedPaths]);
   const allSelected = items.length > 0 && selectedPaths.size === items.length;
   const someSelected = selectedPaths.size > 0 && selectedPaths.size < items.length;
-  const normalizedBatchSize = normalizeBatchTranslateSize(batchSizeInput);
   const applyProgressPercent = applyProgress
     ? Math.round((applyProgress.completed / Math.max(applyProgress.total, 1)) * 100)
     : 0;
@@ -225,49 +209,33 @@ export function BatchNfoTranslatorWorkspaceDetail({
 
     const accumulatedResults: BatchTranslateApplyResultItem[] = [];
 
-    for (let index = 0; index < selectedItems.length; index += normalizedBatchSize) {
+    for (const item of selectedItems) {
       await waitWhileApplyPaused();
-      const chunk = selectedItems.slice(index, index + normalizedBatchSize);
-      const chunkLabel =
-        chunk.length === 1
-          ? chunk[0]?.number
-          : t.tools.batchTranslateChunkLabel(chunk[0]?.number ?? "...", chunk.length);
-      setItemStatusByPath((current) => ({
-        ...current,
-        ...Object.fromEntries(chunk.map((item) => [item.filePath, "processing"])),
-      }));
+      setItemStatusByPath((current) => ({ ...current, [item.filePath]: "processing" }));
       setApplyProgress({
         completed: accumulatedResults.length,
-        currentLabel: chunkLabel,
+        currentLabel: item.number,
         total: selectedItems.length,
       });
 
-      let chunkResults: BatchTranslateApplyResultItem[];
+      let result: BatchTranslateApplyResultItem;
       try {
-        chunkResults = await onApply(chunk, normalizedBatchSize, scannedMode);
+        result =
+          (await onApply([item], scannedMode)).find((candidate) => candidate.filePath === item.filePath) ??
+          buildFailedBatchTranslateResult(item, t.tools.noTranslationReturned);
       } catch (error) {
-        chunkResults = chunk.map((item) => buildFailedBatchTranslateResult(item, toErrorMessage(error)));
+        result = buildFailedBatchTranslateResult(item, toErrorMessage(error));
       }
 
-      const returnedResultByPath = new Map(chunkResults.map((result) => [result.filePath, result]));
-      const resolvedChunkResults = chunk.map((item) => ({
-        filePath: item.filePath,
-        result:
-          returnedResultByPath.get(item.filePath) ??
-          buildFailedBatchTranslateResult(item, t.tools.noTranslationReturned),
-      }));
-      accumulatedResults.push(...resolvedChunkResults.map(({ result }) => result));
-
+      accumulatedResults.push(result);
       setResults([...accumulatedResults]);
       setItemStatusByPath((current) => ({
         ...current,
-        ...Object.fromEntries(
-          resolvedChunkResults.map(({ filePath, result }) => [filePath, toBatchTranslateItemApplyStatus(result)]),
-        ),
+        [item.filePath]: toBatchTranslateItemApplyStatus(result),
       }));
       setApplyProgress({
         completed: accumulatedResults.length,
-        currentLabel: chunkLabel,
+        currentLabel: item.number,
         total: selectedItems.length,
       });
     }
@@ -283,13 +251,6 @@ export function BatchNfoTranslatorWorkspaceDetail({
     setDirectory(selected);
     persistBatchTranslateDirectory(selected);
   };
-
-  const batchSizePresets = [
-    { label: t.tools.presetItemSingle, value: 1 },
-    { label: t.tools.presetItems(5), value: 5 },
-    { label: t.tools.presetItems(10), value: 10 },
-    { label: t.tools.presetItemsMerged(20), value: 20 },
-  ];
 
   return (
     <div className="space-y-6">
@@ -351,66 +312,6 @@ export function BatchNfoTranslatorWorkspaceDetail({
           </div>
         </div>
       </div>
-
-      {mode !== "restore" && (
-        <div className={TOOL_SUBSECTION_CLASS}>
-          <div className="space-y-3">
-            <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
-              <Label
-                htmlFor="batch-translate-size"
-                className="text-[11px] font-semibold uppercase tracking-[0.16em] text-muted-foreground"
-              >
-                {t.tools.batchTranslateBatchSize}
-              </Label>
-              <span className="text-xs text-muted-foreground">{t.tools.batchTranslateBatchSizeHelp}</span>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-3">
-              <div className="flex items-center gap-1.5 rounded-quiet-capsule bg-surface-floating/80 p-1 border border-black/5 dark:border-white/5">
-                <span className="px-2.5 text-xs font-medium text-muted-foreground">{t.tools.presetPrefix}</span>
-                {batchSizePresets.map((preset) => (
-                  <button
-                    key={preset.value}
-                    type="button"
-                    onClick={() => setBatchSizeInput(String(preset.value))}
-                    className={cn(
-                      "flex h-8 items-center px-3.5 rounded-quiet-capsule text-xs font-medium transition-all",
-                      normalizedBatchSize === preset.value
-                        ? "bg-primary text-primary-foreground font-semibold shadow-xs"
-                        : "text-muted-foreground hover:bg-surface-low hover:text-foreground",
-                    )}
-                  >
-                    {preset.label}
-                  </button>
-                ))}
-              </div>
-
-              <div className="hidden h-6 w-px bg-black/10 dark:bg-white/10 sm:block" />
-
-              <div className="flex items-center gap-2">
-                <Label htmlFor="batch-translate-size" className="shrink-0 text-xs font-medium text-muted-foreground">
-                  {t.tools.customPrefix}
-                </Label>
-                <div className="inline-flex h-10 items-center rounded-quiet-capsule bg-surface-low/90 px-4 border border-black/5 dark:border-white/5 focus-within:border-primary/40 focus-within:ring-2 focus-within:ring-ring/30 transition-all">
-                  <input
-                    id="batch-translate-size"
-                    type="number"
-                    min={MIN_BATCH_TRANSLATE_SIZE}
-                    max={MAX_BATCH_TRANSLATE_SIZE}
-                    value={batchSizeInput}
-                    onBlur={() => setBatchSizeInput(String(normalizedBatchSize))}
-                    onChange={(event) => setBatchSizeInput(event.target.value)}
-                    className="w-12 bg-transparent text-center font-mono text-sm font-semibold text-foreground focus:outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
-                  />
-                  <span className="ml-2 flex h-4 shrink-0 select-none items-center border-l border-black/10 pl-2 text-xs font-medium text-muted-foreground leading-none dark:border-white/10">
-                    {t.tools.itemsPerBatch}
-                  </span>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
 
       <div className="flex flex-col gap-3 sm:flex-row">
         <Button

@@ -188,8 +188,8 @@ export const ToolDetail = ({
       {toolId === "batch-nfo-translator" && (
         <BatchNfoTranslatorWorkspaceDetail
           prefill={prefill}
-          onApply={async (items, batchSize, mode) => {
-            const response = await api.tools.execute({ toolId, action: "apply", mode, batchSize, items });
+          onApply={async (items, mode) => {
+            const response = await api.tools.execute({ toolId, action: "apply", mode, items });
             return (response.data as { results: BatchTranslateApplyResultItem[] }).results;
           }}
           onBrowseDirectory={browseDirectory}
