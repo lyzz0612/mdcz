@@ -21,9 +21,12 @@ import {
   applyAmazonPosters,
   applyBatchNfoTranslations,
   createSymlinks,
+  downloadSubtitles,
   lookupAmazonPoster,
   scanAmazonPosters,
   scanBatchNfoTranslations,
+  scanMissingSubtitles,
+  searchSubtitles,
 } from "@mdcz/runtime/tools";
 import { resolveManualScrapeRoute } from "@mdcz/shared/manualScrapeUrl";
 import type { ToolCatalogResponse, ToolExecuteInput, ToolExecuteResponse } from "@mdcz/shared/serverDtos";
@@ -153,6 +156,33 @@ export class ToolsService {
           config,
         );
         return { toolId: input.toolId, ok: true, data: { translated } };
+      }
+      case "subtitle-downloader": {
+        if (input.action === "search") {
+          if (!input.query) throw new Error("Subtitle search requires a query");
+          return {
+            toolId: input.toolId,
+            ok: true,
+            data: { candidates: await searchSubtitles(this.networkClient, input.query) },
+          };
+        }
+        if (input.action === "apply") {
+          const items = input.items ?? [];
+          if (items.length > 0) {
+            await this.mediaRoots.ensurePathRecord({
+              hostPath: resolveDesktopInputRootPath(items.map((item) => item.filePath)),
+            });
+          }
+          const results = await downloadSubtitles(this.networkClient, items);
+          return { toolId: input.toolId, ok: results.every((item) => item.success), data: { results } };
+        }
+        if (!input.directory) throw new Error("Subtitle scan requires a directory");
+        const config = await this.config.get();
+        return {
+          toolId: input.toolId,
+          ok: true,
+          data: { items: await scanMissingSubtitles(input.directory, config, this.localScanService) },
+        };
       }
       case "amazon-poster": {
         if (input.action === "lookup") {

@@ -10,6 +10,9 @@ import type {
   BatchTranslateMode,
   BatchTranslateScanItem,
   MediaServerConnectionCheckResult,
+  SubtitleApplyResultItem,
+  SubtitleCandidate,
+  SubtitleScanItem,
 } from "@mdcz/shared/toolTypes";
 import { useT } from "@mdcz/views/i18n";
 import {
@@ -20,6 +23,7 @@ import {
   type PersonServer,
   type PersonSyncMode,
   SingleFileScraperDetail,
+  SubtitleDownloaderWorkspaceDetail,
   SymlinkManagerDetail,
   ToolDetailShell,
 } from "@mdcz/views/tools";
@@ -196,6 +200,23 @@ export const ToolDetail = ({
           onScan={async (directory, mode) => {
             const response = await api.tools.execute({ toolId, action: "scan", mode, directory });
             return (response.data as { items: BatchTranslateScanItem[] }).items;
+          }}
+        />
+      )}
+      {toolId === "subtitle-downloader" && (
+        <SubtitleDownloaderWorkspaceDetail
+          onApply={async (items) => {
+            const response = await api.tools.execute({ toolId, action: "apply", items });
+            return (response.data as { results: SubtitleApplyResultItem[] }).results;
+          }}
+          onBrowseDirectory={browseDirectory}
+          onScan={async (directory) => {
+            const response = await api.tools.execute({ toolId, action: "scan", directory });
+            return (response.data as { items: SubtitleScanItem[] }).items;
+          }}
+          onSearch={async (query) => {
+            const response = await api.tools.execute({ toolId, action: "search", query });
+            return (response.data as { candidates: SubtitleCandidate[] }).candidates;
           }}
         />
       )}
