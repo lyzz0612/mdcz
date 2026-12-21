@@ -131,7 +131,7 @@ const translationTargetSchema = z
   .default(TRANSLATION_TARGET_OPTIONS[0]);
 
 const translateSchema = z.object({
-  enableTranslation: z.boolean().default(false),
+  enableTranslation: z.boolean().default(true),
   fields: z.array(z.enum(TRANSLATION_FIELD_OPTIONS)).default(() => [...TRANSLATION_FIELD_OPTIONS]),
   engine: z.enum(TranslateEngine).default(TranslateEngine.OPENAI),
   deeplApiKey: z.string().default(""),

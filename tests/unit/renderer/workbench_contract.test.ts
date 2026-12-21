@@ -90,12 +90,12 @@ describe("workbench setup contract", () => {
     state.setPathsSelected([], false);
     expect(useWorkbenchSetupStore.getState().selectedPaths).toEqual([second.path, added.path]);
 
-    // A scrape starts with the files a library holds unticked; maintenance starts with exactly those ticked.
+    // Files a library holds stay unticked in every mode, so a rescan only offers what is new.
     const held = { ...createCandidate(`${rootDir}/HELD-001.mp4`), inLibrary: true };
-    state.applyScanResult("scrape-held", [held, added], [".mp4"], { mode: "scrape" });
+    state.applyScanResult("scrape-held", [held, added], [".mp4"]);
     expect(useWorkbenchSetupStore.getState().selectedPaths).toEqual([added.path]);
-    state.applyScanResult("maintenance-held", [held, added], [".mp4"], { mode: "maintenance" });
-    expect(useWorkbenchSetupStore.getState().selectedPaths).toEqual([held.path, added.path]);
+    state.applyScanResult("maintenance-held", [held, added], [".mp4"]);
+    expect(useWorkbenchSetupStore.getState().selectedPaths).toEqual([added.path]);
   });
 
   it("still clears the file list immediately when the scan directory changes", () => {

@@ -18,6 +18,11 @@ import { isAbortError, throwIfAborted } from "./utils/abort";
 /** Fields whose published translation is already decided; a present key with no value publishes the source text. */
 export type SettledTranslations = Partial<Record<"title" | "plot", string | undefined>>;
 
+/** A translated field is one engine request, so a bad answer costs a retry instead of the whole run. */
+export type FieldTranslation = { value: string } | { error: string };
+
+const FIELD_TRANSLATION_ATTEMPTS = 2;
+
 export interface TranslateServiceOptions {
   logger?: RuntimeLogger;
   llmApiClient?: LlmApiClient;
@@ -90,41 +95,40 @@ export class TranslateService {
     const fields = { title: prepareField("title", data.title), plot: prepareField("plot", data.plot) };
     const translateGenres = selectedFields.has("genres") && !kept.has("genres");
     const genres = await this.genreTranslator.resolve(translateGenres ? (data.genres ?? []) : [], target, signal);
-    let metadataTranslation: Awaited<ReturnType<TranslateService["translateMetadata"]>> | null = null;
-    let translationError: string | null = null;
-    if (fields.title.source || fields.plot.source || genres.unresolvedEntries.length > 0) {
+    const errors: string[] = [];
+    let translatedGenres: Array<string | null> = [];
+    if (genres.unresolvedEntries.length > 0) {
       try {
-        metadataTranslation = await this.translateMetadata(
-          {
-            title: fields.title.source,
-            plot: fields.plot.source,
-            genres: genres.unresolvedEntries.map(([, term]) => term),
-          },
-          target,
-          config,
-          signal,
-        );
+        translatedGenres = (
+          await this.translateMetadata(
+            { title: null, plot: null, genres: genres.unresolvedEntries.map(([, term]) => term) },
+            target,
+            config,
+            signal,
+          )
+        ).genres;
       } catch (error) {
         if (isAbortError(error) || isUnrecoverableNetworkError(error)) throw error;
-        translationError = toErrorMessage(error);
-        this.logger.warn(`Translation failed for ${data.number}: ${translationError}`);
+        const message = toErrorMessage(error);
+        errors.push(message);
+        this.logger.warn(`Translation failed for genres (${data.number}): ${message}`);
       }
     }
     const mappedGenres = translateGenres
-      ? this.genreTranslator.remember(genres, metadataTranslation?.genres ?? [], target)
+      ? this.genreTranslator.remember(genres, translatedGenres, target)
       : (data.genres ?? []);
 
     for (const field of ["title", "plot"] as const) {
       const prepared = fields[field];
-      if (!prepared.source || !metadataTranslation) continue;
-      const returned = normalizeNewlines(metadataTranslation[field] ?? "").trim();
-      if (returned && returned !== prepared.source) {
-        prepared.translated = ensureTargetChinese(returned, target);
+      if (!prepared.source) continue;
+      const outcome = await this.translateField(prepared.source, target, config, signal);
+      if ("value" in outcome) {
+        prepared.translated = outcome.value;
         continue;
       }
-      const message = `Translation engine failed for ${field} (${data.number}), returning original text: ${returned ? "source echoed" : "engine returned no translation"}`;
+      const message = `Translation engine failed for ${field} (${data.number}), returning original text: ${outcome.error}`;
       this.logger.warn(message);
-      translationError = translationError ? `${translationError}; ${message}` : message;
+      errors.push(message);
     }
 
     throwIfAborted(signal);
@@ -143,8 +147,29 @@ export class TranslateService {
         actor_profiles: mappedActorProfiles.length > 0 ? mappedActorProfiles : data.actor_profiles,
         genres: mappedGenres,
       },
-      error: translationError,
+      error: errors.length > 0 ? errors.join("; ") : null,
     };
+  }
+
+  /** The one field-level translation both scraping and the batch tool use, with a retry for a bad answer. */
+  async translateField(
+    input: string,
+    target: LanguageTarget,
+    config: Configuration,
+    signal?: AbortSignal,
+  ): Promise<FieldTranslation> {
+    let reason = "engine returned no translation";
+    for (let attempt = 0; attempt < FIELD_TRANSLATION_ATTEMPTS; attempt += 1) {
+      try {
+        const translated = normalizeNewlines(await this.translateText(input, target, config, signal)).trim();
+        if (translated && translated !== input) return { value: ensureTargetChinese(translated, target) };
+        reason = "engine returned the source text";
+      } catch (error) {
+        if (isAbortError(error) || isUnrecoverableNetworkError(error)) throw error;
+        reason = toErrorMessage(error);
+      }
+    }
+    return { error: reason };
   }
 
   async translateMetadata(

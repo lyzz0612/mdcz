@@ -66,9 +66,15 @@ describe("TranslateService term consistency", () => {
     vi.mocked(findMappedGenreName).mockResolvedValue(null);
   });
 
-  it("batches metadata and preserves translated names", async () => {
+  it("translates title, plot and genres through the shared field path", async () => {
     const plot = "这是あき的旅行日记。";
-    const generateText = vi.fn().mockResolvedValue(JSON.stringify({ title: "中文标题", plot, genres: ["统一译名"] }));
+    const generateText = vi.fn(async ({ prompt }: { prompt: string }) => {
+      if (prompt.includes('"genres":["同じ日本語"]'))
+        return JSON.stringify({ title: null, plot: null, genres: ["统一译名"] });
+      if (prompt.includes("Japanese title")) return "中文标题";
+      expect(prompt).toContain("Japanese plot");
+      return plot;
+    });
     const llmApiClient = createLlmApiClient(generateText);
 
     const service = createTranslateService(new NetworkClient({}), llmApiClient);
@@ -87,14 +93,7 @@ describe("TranslateService term consistency", () => {
       config,
     );
 
-    expect(generateText).toHaveBeenCalledTimes(1);
-    expect(generateText).toHaveBeenCalledWith(
-      expect.objectContaining({
-        prompt: expect.stringContaining('"title":"Japanese title","plot":"Japanese plot","genres":["同じ日本語"]'),
-        reasoning: "default",
-      }),
-      undefined,
-    );
+    expect(generateText).toHaveBeenCalledTimes(3);
     expect(translated.data.actors).toEqual(["同一日语词"]);
     expect(translated.data.title_zh).toBe("中文标题");
     expect(translated.data.plot_zh).toBe(plot);
@@ -105,7 +104,7 @@ describe("TranslateService term consistency", () => {
     { fields: ["plot"] as const, llmCalls: 1, plotZh: "中文简介" },
     { fields: [] as const, llmCalls: 0, plotZh: undefined },
   ])("translates only the selected fields $fields", async ({ fields, llmCalls, plotZh }) => {
-    const generateText = vi.fn().mockResolvedValue(JSON.stringify({ title: null, plot: "中文简介", genres: [] }));
+    const generateText = vi.fn().mockResolvedValue("中文简介");
     const service = createTranslateService(new NetworkClient({}), createLlmApiClient(generateText));
     const config = createBaseConfig();
     config.translate.fields = [...fields];
@@ -207,14 +206,19 @@ describe("TranslateService term consistency", () => {
   });
 
   it.each([
-    [null, "engine returned no translation"],
-    [" English plot\r\n", "source echoed"],
-    [" ", "engine returned no translation"],
+    [null, "provider failed"],
+    [" English plot\r\n", "LLM translation returned invalid output"],
+    [" ", "LLM translation returned invalid output"],
   ])("logs field fallback without response content (%s)", async (plot, reason) => {
     const generateText =
       plot === null
         ? vi.fn().mockRejectedValue(new Error("provider failed"))
-        : vi.fn().mockResolvedValue(JSON.stringify({ title: "中文标题", plot, genres: ["剧情"] }));
+        : vi.fn(async ({ prompt }: { prompt: string }) => {
+            if (prompt.includes('"genres":["Drama"]'))
+              return JSON.stringify({ title: null, plot: null, genres: ["剧情"] });
+            if (prompt.includes("English title")) return "中文标题";
+            return plot;
+          });
     const logger = createLogger();
     const network = new NetworkClient({});
     const getJson = vi.spyOn(network, "getJson").mockRejectedValue(new Error("unexpected Google fallback"));
@@ -240,15 +244,11 @@ describe("TranslateService term consistency", () => {
     if (plot === null) {
       expect(result.data.title_zh).toBeUndefined();
       expect(result.data.genres).toEqual(["Drama"]);
-      expect(generateText).toHaveBeenCalledTimes(1);
     }
-    if (plot === null || !plot.trim()) {
-      expect(result.error).toContain(plot === null ? "provider failed" : "invalid structured output");
-    } else {
-      expect(logger.warn).toHaveBeenCalledWith(
-        `Translation engine failed for plot (HMN-869), returning original text: ${reason}`,
-      );
-    }
+    expect(result.error).toContain(reason);
+    expect(logger.warn).toHaveBeenCalledWith(
+      `Translation engine failed for plot (HMN-869), returning original text: ${reason}`,
+    );
     expect(JSON.stringify([logger.info.mock.calls, logger.warn.mock.calls])).not.toContain("English plot");
   });
 
@@ -277,27 +277,36 @@ describe("TranslateService term consistency", () => {
     [TranslateEngine.GOOGLE, "", "zh-CN"],
     [TranslateEngine.DEEPL, "pro", "zh-TW"],
     [TranslateEngine.BAIDU, "", "zh-TW"],
-  ] as const)("restores metadata positions for %s (%s, %s)", async (engine, key, targetLanguage) => {
+  ] as const)("translates each field through %s (%s, %s)", async (engine, key, targetLanguage) => {
     const generateText = vi.fn();
     const llmApiClient = createLlmApiClient(generateText);
     const networkClient = new NetworkClient({});
     const setDomainLimit = vi.spyOn(networkClient, "setDomainLimit");
-    const outputs = ["标题", "第一行\n第二行", "剧情"];
-    const getJson = vi.spyOn(networkClient, "getJson").mockImplementation(async () => [
-      [
-        ["标题\n", "a\n"],
-        ["第一行\n", "b\n"],
-        ["第二行\n", "c\n"],
-        ["剧情", "d"],
-      ],
-    ]);
-    const postJson = vi
-      .spyOn(networkClient, "postJson")
-      .mockImplementation(async (url, payload) =>
-        url.includes("baidu")
-          ? { error_code: 52000, trans_result: ["标题", "第一行", "第二行", "剧情"].map((dst) => ({ dst })) }
-          : { translations: (payload as { text: string[] }).text.map(() => ({ text: outputs.shift() })) },
-      );
+    const translateLine = (line: string): string =>
+      line === "Original title"
+        ? targetLanguage === "zh-TW"
+          ? "標題"
+          : "标题"
+        : line === "First line"
+          ? "第一行"
+          : line === "Second line"
+            ? "第二行"
+            : line === "Drama"
+              ? "剧情"
+              : line;
+    const translateValue = (value: string): string => value.split("\n").map(translateLine).join("\n");
+    const getJson = vi.spyOn(networkClient, "getJson").mockImplementation(async (url) => {
+      const lines = (new URL(url as string).searchParams.get("q") ?? "").split("\n");
+      return [lines.map((line) => [`${translateLine(line)}\n`, "x"])];
+    });
+    const postJson = vi.spyOn(networkClient, "postJson").mockImplementation(async (url, payload) =>
+      url.includes("baidu")
+        ? {
+            error_code: 52000,
+            trans_result: (payload as { q: string }).q.split("\n").map((line) => ({ dst: translateLine(line) })),
+          }
+        : { translations: (payload as { text: string[] }).text.map((text) => ({ text: translateValue(text) })) },
+    );
 
     const service = createTranslateService(networkClient, llmApiClient);
     const config = configurationSchema.parse({
@@ -331,14 +340,11 @@ describe("TranslateService term consistency", () => {
     expect(translated.data.title_zh).toBe(targetLanguage === "zh-TW" ? "標題" : "标题");
     expect(translated.data.plot_zh).toBe("第一行\n第二行");
     expect(translated.data.genres).toEqual(Array(3).fill(targetLanguage === "zh-TW" ? "劇情" : "剧情"));
-    expect(getJson).toHaveBeenCalledTimes(engine === TranslateEngine.GOOGLE ? 1 : 0);
+    expect(getJson).toHaveBeenCalledTimes(engine === TranslateEngine.GOOGLE ? 3 : 0);
     if (engine === TranslateEngine.GOOGLE) {
-      expect(new URL(getJson.mock.calls[0][0] as string).searchParams.get("q")).toBe(
-        "Original title\nFirst line\nSecond line\nDrama",
-      );
       expect(setDomainLimit).toHaveBeenCalledWith("translate.googleapis.com", 5, 3);
     }
-    expect(postJson).toHaveBeenCalledTimes(engine === TranslateEngine.GOOGLE ? 0 : 1);
+    expect(postJson).toHaveBeenCalledTimes(engine === TranslateEngine.GOOGLE ? 0 : 3);
   });
 
   it("converts Chinese fields and Han-only genres locally", async () => {
@@ -394,7 +400,7 @@ describe("TranslateService term consistency", () => {
     }
   });
 
-  it("restores metadata positions across DeepL batches with an absent title", async () => {
+  it("batches genres separately from the fields with an absent title", async () => {
     const network = new NetworkClient({});
     const postJson = vi.spyOn(network, "postJson").mockImplementation(async (_url, payload) => ({
       translations: (payload as { text: string[] }).text.map((text) => ({ text: `译文 ${text}` })),
@@ -420,8 +426,8 @@ describe("TranslateService term consistency", () => {
     expect(result.data.plot_zh).toBe("譯文 Original plot");
     expect(result.data.genres).toEqual(genres.map((genre) => `譯文 ${genre}`));
     const batches = postJson.mock.calls.map(([, payload]) => (payload as { text: string[] }).text);
-    expect(batches.map((batch) => batch.length)).toEqual([50, 2]);
-    expect(batches.flat()).toEqual(["Original plot", ...genres]);
+    expect(batches.map((batch) => batch.length)).toEqual([50, 1, 1]);
+    expect(batches.flat()).toEqual([...genres, "Original plot"]);
   });
 
   it("preserves local mappings and provider errors while propagating cancellation", async () => {
@@ -435,7 +441,7 @@ describe("TranslateService term consistency", () => {
       [TranslateEngine.BAIDU, "count", "Baidu translation result count mismatch"],
     ] as const) {
       const network = new NetworkClient({});
-      if (failure === "count") vi.spyOn(network, "getJson").mockResolvedValue([[["only one line"]]]);
+      if (failure === "count") vi.spyOn(network, "getJson").mockResolvedValue([[]]);
       else vi.spyOn(network, "getJson").mockRejectedValue(new Error(message));
       if (failure === "quota") vi.spyOn(network, "postJson").mockRejectedValue(new Error(message));
       else
@@ -477,7 +483,7 @@ describe("TranslateService term consistency", () => {
           title_zh: undefined,
           plot_zh: undefined,
         },
-        error: message,
+        error: expect.stringContaining(message),
       });
     }
     const controller = new AbortController();

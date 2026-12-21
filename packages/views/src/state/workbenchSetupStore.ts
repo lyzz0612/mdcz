@@ -1,4 +1,4 @@
-import { normalizeComparableHostPath, type WorkbenchSetupMode } from "@mdcz/shared/mediaCandidate";
+import { normalizeComparableHostPath } from "@mdcz/shared/mediaCandidate";
 import type { MediaCandidate } from "@mdcz/shared/types";
 import { create, type StoreApi, type UseBoundStore } from "zustand";
 
@@ -29,7 +29,7 @@ interface WorkbenchSetupState {
     planKey: string,
     candidates: MediaCandidate[],
     supportedExtensions: string[],
-    result?: { warnings?: { count: number; paths: string[] }; mode?: WorkbenchSetupMode },
+    result?: { warnings?: { count: number; paths: string[] } },
   ) => void;
   failScan: (error: string) => void;
   toggleSelectedPath: (path: string) => void;
@@ -89,12 +89,11 @@ export const createWorkbenchSetupStore = (): WorkbenchSetupStore =>
     applyScanResult: (planKey, candidates, supportedExtensions, result) =>
       set((state) => {
         const selected = state.committedPlanKey === planKey ? new Set(state.selectedPaths) : null;
-        // A scrape leaves the files a library already holds unticked; maintenance acts on exactly those files.
-        const ticksInLibrary = result?.mode === "maintenance";
+        // Files a library already holds stay unticked in every mode; pick them by hand to work on them again.
         return {
           candidates,
           selectedPaths: candidates
-            .filter((candidate) => (selected ? selected.has(candidate.path) : ticksInLibrary || !candidate.inLibrary))
+            .filter((candidate) => (selected ? selected.has(candidate.path) : !candidate.inLibrary))
             .map((candidate) => candidate.path),
           committedPlanKey: planKey,
           warnings: result?.warnings ?? { count: 0, paths: [] },
