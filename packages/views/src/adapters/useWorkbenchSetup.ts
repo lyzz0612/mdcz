@@ -144,7 +144,6 @@ export function useWorkbenchSetup(
         if (!isCurrentScan()) return;
         applyScanResult(scanPlan.scanKey, result.candidates, result.supportedExtensions, {
           warnings: result.warnings,
-          mode,
         });
       } catch (error) {
         if (isCurrentScan()) failScan(toErrorMessage(error));
@@ -166,7 +165,6 @@ export function useWorkbenchSetup(
     applyScanResult,
     beginScan,
     failScan,
-    mode,
     port,
     recursive,
     scanDir,

@@ -43,8 +43,6 @@ type BatchTranslationPlanItem = {
   plotAction?: BatchTranslationAction;
 };
 
-type FieldTranslation = { value: string } | { error: string };
-
 export interface BatchNfoTranslatorDependencies {
   publication?: {
     roots: readonly { id: string; hostPath: string }[];
@@ -52,7 +50,7 @@ export interface BatchNfoTranslatorDependencies {
     library?: MovieLibrary;
   };
   localScanService?: BatchTranslateLocalScanService;
-  translateService?: Pick<TranslateService, "translateText">;
+  translateService?: Pick<TranslateService, "translateField">;
   nfoGenerator?: NfoGenerator;
   logger?: RuntimeLogger;
 }
@@ -60,8 +58,6 @@ export interface BatchNfoTranslatorDependencies {
 export interface BatchNfoTranslatorApplyOptions {
   mode: BatchTranslateMode;
 }
-
-const FIELD_TRANSLATION_ATTEMPTS = 2;
 
 const noopLogger: RuntimeLogger = {
   debug: () => undefined,
@@ -127,22 +123,13 @@ const assertLlmConfiguration = (config: Configuration): void => {
 
 /** A translated field is one engine request, so a bad answer costs a retry instead of the whole run. */
 const translateField = async (
-  translateService: Pick<TranslateService, "translateText">,
+  translateService: Pick<TranslateService, "translateField">,
   text: string,
   target: LanguageTarget,
   config: Configuration,
-): Promise<FieldTranslation> => {
-  let reason = "engine returned no translation";
-  for (let attempt = 0; attempt < FIELD_TRANSLATION_ATTEMPTS; attempt += 1) {
-    try {
-      const translated = normalizeText(await translateService.translateText(text, target, config));
-      if (translated && translated !== text) return { value: translated };
-      reason = "engine returned the source text";
-    } catch (error) {
-      reason = toErrorMessage(error);
-    }
-  }
-  return { error: reason };
+) => {
+  const outcome = await translateService.translateField(text, target, config);
+  return "error" in outcome ? outcome : { value: normalizeText(outcome.value) };
 };
 
 export const scanBatchNfoTranslations = async (
@@ -248,7 +235,7 @@ export const applyBatchNfoTranslations = async (
 
       const outcome = await translateField(translateService, action.text, target, config);
       if ("value" in outcome) {
-        nextCrawlerData[translatedKey] = ensureTargetChinese(outcome.value, target);
+        nextCrawlerData[translatedKey] = outcome.value;
         translatedFields.push(action.field);
         continue;
       }

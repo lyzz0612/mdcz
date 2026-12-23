@@ -111,3 +111,36 @@ export type BatchTranslateApplyResultItem = {
   translatedFields: BatchTranslateField[];
   error?: string;
 };
+
+export type SubtitleScanItem = {
+  filePath: string;
+  number: string;
+  title: string;
+  /** What the subtitle site is searched with: the number when the file has one, else its name. */
+  query: string;
+};
+
+export type SubtitleCandidate = {
+  /** The subtitle site's detail page path, unique within one search. */
+  id: string;
+  name: string;
+  /** The language the site translated this subtitle's other languages from. */
+  sourceLanguage: string | null;
+  downloads: number;
+  /** Language of `downloadUrl`; null when the site holds no Chinese file for this subtitle. */
+  lang: string | null;
+  downloadUrl: string | null;
+};
+
+export type SubtitleApplyItem = {
+  filePath: string;
+  lang: string;
+  downloadUrl: string;
+};
+
+export type SubtitleApplyResultItem = {
+  filePath: string;
+  success: boolean;
+  subtitlePath?: string;
+  error?: string;
+};

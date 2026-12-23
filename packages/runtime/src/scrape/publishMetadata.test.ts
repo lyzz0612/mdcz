@@ -105,11 +105,14 @@ describe("publishMetadata", () => {
     translated,
   }) => {
     const translateService = new TranslateService(new NetworkClient());
-    const translateMetadata = vi.spyOn(translateService, "translateMetadata").mockImplementation(async (input) => ({
+    vi.spyOn(translateService, "translateMetadata").mockImplementation(async (input) => ({
       title: input.title && `译:${input.title}`,
       plot: input.plot && `译:${input.plot}`,
       genres: input.genres.map((genre) => `译:${genre}`),
     }));
+    const translateText = vi
+      .spyOn(translateService, "translateText")
+      .mockImplementation(async (input) => `译:${input}`);
 
     const result = await publishMetadata({
       data: merged,
@@ -121,6 +124,6 @@ describe("publishMetadata", () => {
     });
 
     expect(result.data).toMatchObject(expected);
-    expect(translateMetadata.mock.calls.map(([input]) => input.title).filter(Boolean)).toEqual(translated);
+    expect(translateText.mock.calls.map(([input]) => input)).toEqual(translated);
   });
 });

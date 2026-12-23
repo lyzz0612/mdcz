@@ -47,4 +47,11 @@ export const toolCatalog: Record<ToolId, ToolText> = {
     detailDescription:
       "Scan NFO files in the library, translate titles and plots one field at a time with the current translation engine and write them back.",
   },
+  "subtitle-downloader": {
+    title: "Chinese subtitle download",
+    description: "Scan for videos without subtitles and download Chinese subtitles from Subtitle Cat.",
+    detailTitle: "Chinese subtitle download",
+    detailDescription:
+      "Scan a directory for videos without a subtitle file, search Subtitle Cat by movie code and download the subtitle you pick next to the video.",
+  },
 };

@@ -1309,6 +1309,21 @@ export const toolExecuteInputSchema = z.discriminatedUnion("toolId", [
       .optional(),
   }),
   z.object({
+    toolId: z.literal("subtitle-downloader"),
+    action: z.enum(["scan", "search", "apply"]).optional().default("scan"),
+    directory: z.string().trim().min(1).optional(),
+    query: z.string().trim().min(1).optional(),
+    items: z
+      .array(
+        z.object({
+          filePath: z.string().trim().min(1),
+          lang: z.string().trim().min(1),
+          downloadUrl: z.string().trim().url(),
+        }),
+      )
+      .optional(),
+  }),
+  z.object({
     toolId: z.literal("amazon-poster"),
     action: z.enum(["scan", "lookup", "apply"]).optional().default("scan"),
     rootDir: z.string().trim().min(1).optional(),

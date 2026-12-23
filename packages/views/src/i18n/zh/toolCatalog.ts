@@ -37,4 +37,10 @@ export const toolCatalog: Messages["toolCatalog"] = {
     detailTitle: "批量翻译 NFO",
     detailDescription: "扫描现有媒体库中的 NFO，使用当前翻译引擎逐条翻译标题和简介后回写。",
   },
+  "subtitle-downloader": {
+    title: "中文字幕下载",
+    description: "扫描没有字幕的视频，从 Subtitle Cat 搜索并下载中文字幕。",
+    detailTitle: "中文字幕下载",
+    detailDescription: "扫描目录中还没有字幕文件的视频，按番号在 Subtitle Cat 搜索中文字幕，确认候选后下载到视频旁。",
+  },
 };
